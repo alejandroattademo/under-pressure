@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.underpressure.app.alarm.AlarmScheduler
 import com.underpressure.app.alarm.Notifications
 import com.underpressure.app.data.AlarmSetting
@@ -69,7 +70,8 @@ fun AlarmsScreen() {
     var snooze by remember { mutableIntStateOf(prefs.snoozeMinutes) }
     var skip by remember { mutableStateOf(prefs.skipIfMeasured) }
     var monthly by remember { mutableStateOf(prefs.monthlyReminder) }
-    var name by remember { mutableStateOf(prefs.reportName) }
+    val savedName by com.underpressure.app.data.UserProfile.name.collectAsStateWithLifecycle()
+    var name by remember(savedName) { mutableStateOf(savedName) }
     var editing by remember { mutableStateOf<Slot?>(null) }
 
     // Estado de permisos: se recalcula al volver de Ajustes.
@@ -83,6 +85,9 @@ fun AlarmsScreen() {
     val notifOk = remember(tick) { Notifications.canPost(ctx) }
     val exactOk = remember(tick) { AlarmScheduler.canScheduleExact(ctx) }
     val fullOk = remember(tick) { Notifications.canFullScreen(ctx) }
+    val batteryOk = remember(tick) {
+        ctx.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
+    }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
 
     fun save(slot: Slot, s: AlarmSetting) {
@@ -105,7 +110,41 @@ fun AlarmsScreen() {
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { ScreenHeader("Alarmas", "Te aviso cuando toca medir") }
+        item { ScreenHeader("Ajustes", "Tu perfil, alarmas y permisos") }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Tu perfil", style = MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = {
+                            name = it.take(40)
+                            com.underpressure.app.data.UserProfile.set(ctx, name)
+                        },
+                        label = { Text("Tu nombre") },
+                        supportingText = { Text("Aparece en el saludo, en el PDF y en el nombre del archivo.") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val savedHeight by com.underpressure.app.data.HeightProfile.cm.collectAsStateWithLifecycle()
+                    var heightText by remember(savedHeight) { mutableStateOf(if (savedHeight > 0) savedHeight.toString() else "") }
+                    OutlinedTextField(
+                        value = heightText,
+                        onValueChange = { t ->
+                            heightText = t.filter { it.isDigit() }.take(3)
+                            com.underpressure.app.data.HeightProfile.set(ctx, heightText.toIntOrNull() ?: 0)
+                        },
+                        label = { Text("Tu altura (cm)") },
+                        placeholder = { Text("Ej.: 170") },
+                        supportingText = { Text("Opcional: sirve para calcular tu IMC en la pestaña Peso.") },
+                        singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+        item { Text("Alarmas para medir", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 4.dp)) }
         listOf(Slot.MORNING to morning, Slot.NIGHT to night).forEach { (slot, s) ->
             item(key = slot.name) {
                 Card(Modifier.fillMaxWidth()) {
@@ -158,14 +197,6 @@ fun AlarmsScreen() {
                         "El día 1 a las 10:00 te aviso para subir el PDF del mes anterior a Drive.",
                         monthly,
                     ) { monthly = it; prefs.monthlyReminder = it; AlarmScheduler.scheduleMonthly(ctx) }
-                    HorizontalDivider()
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it.take(60); prefs.reportName = name },
-                        label = { Text("Nombre que aparece en el PDF") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
             }
         }
@@ -187,6 +218,16 @@ fun AlarmsScreen() {
                             openSettings(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
                         }
                     }
+                    PermissionRow("Batería sin restricciones", batteryOk) {
+                        openSettings(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                    }
+                    if (!batteryOk) {
+                        Text(
+                            "Recomendado en Samsung, Xiaomi, Motorola y otras marcas que cierran apps para ahorrar batería: así los avisos llegan a horario.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     FilledTonalButton(
                         onClick = {
                             AlarmScheduler.scheduleOneShot(ctx, prefs.guessSlot(), 10_000L, test = true)
@@ -203,7 +244,7 @@ fun AlarmsScreen() {
         }
         item {
             Text(
-                "Under Pressure 1.0 · Las fotos del lector nunca se guardan: solo quedan los números.",
+                "Under Pressure 1.6 · Las fotos del lector nunca se guardan: solo quedan los números.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

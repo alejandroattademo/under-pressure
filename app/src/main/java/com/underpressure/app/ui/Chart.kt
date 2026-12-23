@@ -1,6 +1,11 @@
 package com.underpressure.app.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -58,6 +63,11 @@ fun BpChart(readings: List<Reading>, month: YearMonth, modifier: Modifier = Modi
         }
     }
     val sorted = remember(readings) { readings.sortedBy { it.timestamp } }
+    val reveal = remember(month) { Animatable(0f) }
+    LaunchedEffect(month, readings.size) {
+        reveal.snapTo(0f)
+        reveal.animateTo(1f, tween(1100, easing = FastOutSlowInEasing))
+    }
 
     Column(modifier) {
         Canvas(Modifier.fillMaxWidth().height(190.dp)) {
@@ -75,7 +85,7 @@ fun BpChart(readings: List<Reading>, month: YearMonth, modifier: Modifier = Modi
                 nc.drawText("$v", 0f, y(v) + 4.dp.toPx(), labelPaint)
             }
             val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
-            for (ref in listOf(130, 80)) {
+            for (ref in listOf(com.underpressure.app.data.HomeThreshold.SYS, com.underpressure.app.data.HomeThreshold.DIA)) {
                 if (ref in lo..hi) {
                     drawLine(refColor.copy(alpha = 0.75f), Offset(left, y(ref)), Offset(right, y(ref)), strokeWidth = 2f, pathEffect = dash)
                 }
@@ -96,8 +106,10 @@ fun BpChart(readings: List<Reading>, month: YearMonth, modifier: Modifier = Modi
                 drawPath(path, color.copy(alpha = 0.8f), style = Stroke(width = 2.dp.toPx()))
                 sorted.forEach { r -> drawCircle(color, 3.5.dp.toPx(), Offset(x(r), y(value(r)))) }
             }
-            series({ it.sys }, sysColor)
-            series({ it.dia }, diaColor)
+            clipRect(right = left + reveal.value * (right - left) + 8.dp.toPx()) {
+                series({ it.sys }, sysColor)
+                series({ it.dia }, diaColor)
+            }
         }
         Row(
             Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -106,7 +118,7 @@ fun BpChart(readings: List<Reading>, month: YearMonth, modifier: Modifier = Modi
         ) {
             LegendItem(sysColor, "Sistólica")
             LegendItem(diaColor, "Diastólica")
-            LegendItem(refColor, "Ref. 130/80")
+            LegendItem(refColor, "Umbral en casa 135/85")
         }
     }
 }
@@ -116,5 +128,78 @@ private fun LegendItem(color: Color, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Dot(color, 9)
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Rango semanal: barra flotante desde la mínima hasta la máxima promedio de cada semana. */
+@Composable
+fun WeeklyChart(weeks: List<com.underpressure.app.data.WeekAvg>, modifier: Modifier = Modifier) {
+    val sysColor = Color(0xFFD32F2F)
+    val diaColor = Color(0xFF1E88E5)
+    val refColor = Color(0xFFEF6C00)
+    val grid = MaterialTheme.colorScheme.outlineVariant
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val ink = MaterialTheme.colorScheme.onSurface
+    val density = LocalDensity.current
+    val small = remember(labelColor, density) {
+        android.graphics.Paint().apply {
+            isAntiAlias = true
+            color = labelColor.toArgb()
+            textSize = with(density) { 11.sp.toPx() }
+            textAlign = android.graphics.Paint.Align.CENTER
+        }
+    }
+    val value = remember(ink, density) {
+        android.graphics.Paint().apply {
+            isAntiAlias = true
+            color = ink.toArgb()
+            textSize = with(density) { 11.sp.toPx() }
+            textAlign = android.graphics.Paint.Align.CENTER
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+    }
+    val grow = remember(weeks) { Animatable(0f) }
+    LaunchedEffect(weeks) { grow.animateTo(1f, tween(900, easing = FastOutSlowInEasing)) }
+    val withData = weeks.mapNotNull { it.avg }
+    val lo = Math.floorDiv(minOf(60, (withData.minOfOrNull { it.dia } ?: 70) - 10), 20) * 20
+    val hi = Math.floorDiv(maxOf(160, (withData.maxOfOrNull { it.sys } ?: 140) + 15) + 19, 20) * 20
+
+    Canvas(modifier.fillMaxWidth().height(180.dp)) {
+        val left = 30.dp.toPx()
+        val right = size.width - 4.dp.toPx()
+        val top = 14.dp.toPx()
+        val bottom = size.height - 22.dp.toPx()
+        fun y(v: Int) = bottom - (v - lo).toFloat() / (hi - lo) * (bottom - top)
+        val nc = drawContext.canvas.nativeCanvas
+        val leftLabels = android.graphics.Paint(small).apply { textAlign = android.graphics.Paint.Align.LEFT }
+        for (v in lo..hi step 20) {
+            drawLine(grid, Offset(left, y(v)), Offset(right, y(v)), strokeWidth = 1f)
+            nc.drawText("$v", 0f, y(v) + 4.dp.toPx(), leftLabels)
+        }
+        val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+        for (ref in listOf(com.underpressure.app.data.HomeThreshold.SYS, com.underpressure.app.data.HomeThreshold.DIA)) if (ref in lo..hi) {
+            drawLine(refColor.copy(alpha = 0.7f), Offset(left, y(ref)), Offset(right, y(ref)), strokeWidth = 2f, pathEffect = dash)
+        }
+        val slot = (right - left) / weeks.size
+        weeks.forEachIndexed { i, w ->
+            val cx = left + slot * (i + 0.5f)
+            nc.drawText(w.label, cx, size.height - 4.dp.toPx(), small)
+            val a = w.avg ?: return@forEachIndexed
+            val mid = (a.sys + a.dia) / 2
+            val ySys = y(mid) + (y(a.sys) - y(mid)) * grow.value
+            val yDia = y(mid) + (y(a.dia) - y(mid)) * grow.value
+            val bw = minOf(26.dp.toPx(), slot * 0.45f)
+            drawRoundRect(
+                brush = androidx.compose.ui.graphics.Brush.verticalGradient(listOf(sysColor, diaColor), startY = ySys, endY = yDia),
+                topLeft = Offset(cx - bw / 2, ySys),
+                size = androidx.compose.ui.geometry.Size(bw, (yDia - ySys).coerceAtLeast(1f)),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(bw / 2, bw / 2),
+                alpha = 0.85f,
+            )
+            if (grow.value > 0.95f) {
+                nc.drawText("${a.sys}", cx, ySys - 4.dp.toPx(), value)
+                nc.drawText("${a.dia}", cx, yDia + 13.dp.toPx(), value)
+            }
+        }
     }
 }

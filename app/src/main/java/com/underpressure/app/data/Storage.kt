@@ -17,7 +17,7 @@ import kotlin.math.abs
 import kotlin.math.min
 
 class ReadingDb private constructor(ctx: Context) :
-    SQLiteOpenHelper(ctx, "underpressure.db", null, 1) {
+    SQLiteOpenHelper(ctx, "underpressure.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -33,9 +33,166 @@ class ReadingDb private constructor(ctx: Context) :
             )""",
         )
         db.execSQL("CREATE INDEX idx_readings_ts ON readings(ts)")
+        createMedTables(db)
+        createWeightTable(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createMedTables(db)
+        if (oldVersion < 3) createWeightTable(db)
+    }
+
+    private fun createWeightTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS weights (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                kg REAL NOT NULL,
+                note TEXT NOT NULL DEFAULT ''
+            )""",
+        )
+    }
+
+    // ---------- Peso ----------
+
+    fun saveWeight(e: WeightEntry): Long {
+        val v = ContentValues().apply {
+            put("ts", e.timestamp)
+            put("kg", e.kg)
+            put("note", e.note)
+        }
+        return if (e.id == 0L) writableDatabase.insert("weights", null, v)
+        else {
+            writableDatabase.update("weights", v, "id=?", arrayOf(e.id.toString()))
+            e.id
+        }
+    }
+
+    fun deleteWeight(id: Long) {
+        writableDatabase.delete("weights", "id=?", arrayOf(id.toString()))
+    }
+
+    fun weights(): List<WeightEntry> {
+        val out = ArrayList<WeightEntry>()
+        readableDatabase.query("weights", null, null, null, null, null, "ts DESC").use { c ->
+            while (c.moveToNext()) {
+                out += WeightEntry(
+                    id = c.getLong(c.getColumnIndexOrThrow("id")),
+                    timestamp = c.getLong(c.getColumnIndexOrThrow("ts")),
+                    kg = c.getDouble(c.getColumnIndexOrThrow("kg")),
+                    note = c.getString(c.getColumnIndexOrThrow("note")) ?: "",
+                )
+            }
+        }
+        return out
+    }
+
+    private fun createMedTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS meds (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                dose TEXT NOT NULL DEFAULT '',
+                times TEXT NOT NULL DEFAULT '',
+                remind INTEGER NOT NULL DEFAULT 1,
+                active INTEGER NOT NULL DEFAULT 1,
+                notes TEXT NOT NULL DEFAULT '',
+                created_on TEXT NOT NULL
+            )""",
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS dose_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                med_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                time TEXT NOT NULL,
+                status TEXT NOT NULL,
+                logged_at INTEGER NOT NULL,
+                UNIQUE(med_id, day, time)
+            )""",
+        )
+    }
+
+    // ---------- Medicamentos ----------
+
+    private fun Medication.values() = ContentValues().apply {
+        put("name", name)
+        put("dose", dose)
+        put("times", times.distinct().sorted().joinToString(",") { it.toString() })
+        put("remind", if (remind) 1 else 0)
+        put("active", if (active) 1 else 0)
+        put("notes", notes)
+        put("created_on", createdOn.toString())
+    }
+
+    fun saveMed(m: Medication): Long =
+        if (m.id == 0L) writableDatabase.insert("meds", null, m.values())
+        else {
+            writableDatabase.update("meds", m.values(), "id=?", arrayOf(m.id.toString()))
+            m.id
+        }
+
+    fun deleteMed(id: Long) {
+        writableDatabase.delete("meds", "id=?", arrayOf(id.toString()))
+        writableDatabase.delete("dose_log", "med_id=?", arrayOf(id.toString()))
+    }
+
+    fun meds(): List<Medication> {
+        val out = ArrayList<Medication>()
+        readableDatabase.query("meds", null, null, null, null, null, "name COLLATE NOCASE").use { c ->
+            while (c.moveToNext()) {
+                out += Medication(
+                    id = c.getLong(c.getColumnIndexOrThrow("id")),
+                    name = c.getString(c.getColumnIndexOrThrow("name")),
+                    dose = c.getString(c.getColumnIndexOrThrow("dose")) ?: "",
+                    times = (c.getString(c.getColumnIndexOrThrow("times")) ?: "")
+                        .split(',').filter { it.isNotBlank() }
+                        .mapNotNull { runCatching { java.time.LocalTime.parse(it.trim()) }.getOrNull() },
+                    remind = c.getInt(c.getColumnIndexOrThrow("remind")) == 1,
+                    active = c.getInt(c.getColumnIndexOrThrow("active")) == 1,
+                    notes = c.getString(c.getColumnIndexOrThrow("notes")) ?: "",
+                    createdOn = runCatching { LocalDate.parse(c.getString(c.getColumnIndexOrThrow("created_on"))) }
+                        .getOrDefault(LocalDate.now()),
+                )
+            }
+        }
+        return out
+    }
+
+    fun med(id: Long): Medication? = meds().firstOrNull { it.id == id }
+
+    fun setDose(medId: Long, day: LocalDate, time: java.time.LocalTime, status: DoseStatus?) {
+        val db = writableDatabase
+        db.delete("dose_log", "med_id=? AND day=? AND time=?", arrayOf(medId.toString(), day.toString(), time.toString()))
+        if (status != null) {
+            db.insert("dose_log", null, ContentValues().apply {
+                put("med_id", medId)
+                put("day", day.toString())
+                put("time", time.toString())
+                put("status", status.name)
+                put("logged_at", System.currentTimeMillis())
+            })
+        }
+    }
+
+    fun doseLogs(from: LocalDate, to: LocalDate): List<DoseLog> {
+        val out = ArrayList<DoseLog>()
+        readableDatabase.query(
+            "dose_log", null, "day >= ? AND day <= ?", arrayOf(from.toString(), to.toString()), null, null, "day, time",
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += DoseLog(
+                    id = c.getLong(c.getColumnIndexOrThrow("id")),
+                    medId = c.getLong(c.getColumnIndexOrThrow("med_id")),
+                    date = LocalDate.parse(c.getString(c.getColumnIndexOrThrow("day"))),
+                    time = java.time.LocalTime.parse(c.getString(c.getColumnIndexOrThrow("time"))),
+                    status = runCatching { DoseStatus.valueOf(c.getString(c.getColumnIndexOrThrow("status"))) }.getOrDefault(DoseStatus.TAKEN),
+                    loggedAt = c.getLong(c.getColumnIndexOrThrow("logged_at")),
+                )
+            }
+        }
+        return out
+    }
 
     private fun Reading.values() = ContentValues().apply {
         put("ts", timestamp)
@@ -133,6 +290,16 @@ class Prefs(ctx: Context) {
         get() = sp.getString("report_name", "") ?: ""
         set(v) = sp.edit().putString("report_name", v).apply()
 
+    /** Altura en cm (0 = sin cargar), para el IMC. */
+    var heightCm: Int
+        get() = sp.getInt("height_cm", 0)
+        set(v) = sp.edit().putInt("height_cm", v).apply()
+
+    /** Ya vio la bienvenida (donde se pide el nombre). */
+    var onboarded: Boolean
+        get() = sp.getBoolean("onboarded", false)
+        set(v) = sp.edit().putBoolean("onboarded", v).apply()
+
     /** Elige el turno cuya alarma está más cerca de la hora indicada. */
     fun guessSlot(time: LocalTime = LocalTime.now()): Slot {
         val active = Slot.entries.filter { alarm(it).enabled }
@@ -150,13 +317,17 @@ object Repo {
     private val _readings = MutableStateFlow<List<Reading>>(emptyList())
     val readings: StateFlow<List<Reading>> = _readings.asStateFlow()
 
+    /** Última toma nueva guardada (para el festejo). */
+    val lastAdded = MutableStateFlow<Reading?>(null)
+
     fun refresh(ctx: Context) {
         _readings.value = ReadingDb.get(ctx).all()
     }
 
     fun add(ctx: Context, r: Reading) {
-        ReadingDb.get(ctx).insert(r)
+        val id = ReadingDb.get(ctx).insert(r)
         refresh(ctx)
+        lastAdded.value = r.copy(id = id)
         if (r.date == LocalDate.now()) Notifications.cancelAlarm(ctx, r.slot)
     }
 
@@ -183,5 +354,101 @@ object Repo {
         val from = today.atStartOfDay(zone).toInstant().toEpochMilli()
         val to = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         return ReadingDb.get(ctx).between(from, to).any { it.slot == slot }
+    }
+}
+
+object MedRepo {
+    private val _meds = MutableStateFlow<List<Medication>>(emptyList())
+    val meds: StateFlow<List<Medication>> = _meds.asStateFlow()
+    private val _logs = MutableStateFlow<List<DoseLog>>(emptyList())
+
+    /** Registros de tomas de los últimos ~13 meses. */
+    val logs: StateFlow<List<DoseLog>> = _logs.asStateFlow()
+
+    fun refresh(ctx: Context) {
+        val db = ReadingDb.get(ctx)
+        _meds.value = db.meds()
+        _logs.value = db.doseLogs(LocalDate.now().minusDays(400), LocalDate.now().plusDays(1))
+    }
+
+    fun save(ctx: Context, m: Medication): Long {
+        val id = ReadingDb.get(ctx).saveMed(m)
+        refresh(ctx)
+        com.underpressure.app.alarm.MedScheduler.schedule(ctx, m.copy(id = id))
+        return id
+    }
+
+    fun delete(ctx: Context, m: Medication) {
+        com.underpressure.app.alarm.MedScheduler.cancel(ctx, m.id)
+        ReadingDb.get(ctx).deleteMed(m.id)
+        refresh(ctx)
+    }
+
+    fun setTaken(ctx: Context, medId: Long, day: LocalDate, time: java.time.LocalTime, taken: Boolean) =
+        setStatus(ctx, medId, day, time, if (taken) DoseStatus.TAKEN else null)
+
+    /** Marca una toma como tomada, no tomada o sin marcar (null), de cualquier día. */
+    fun setStatus(ctx: Context, medId: Long, day: LocalDate, time: java.time.LocalTime, status: DoseStatus?) {
+        ReadingDb.get(ctx).setDose(medId, day, time, status)
+        if (status != null && day == LocalDate.now()) {
+            Notifications.cancelMed(ctx, medId, time)
+            com.underpressure.app.alarm.MedScheduler.cancelRemind(ctx, medId, time)
+        }
+        refresh(ctx)
+    }
+
+    fun isTaken(ctx: Context, medId: Long, day: LocalDate, time: java.time.LocalTime): Boolean =
+        ReadingDb.get(ctx).doseLogs(day, day).any { it.medId == medId && it.time == time && it.status == DoseStatus.TAKEN }
+}
+
+/** Nombre de la persona que usa la app (saludo, PDF y nombre del archivo). */
+object UserProfile {
+    private val _name = MutableStateFlow("")
+    val name: StateFlow<String> = _name.asStateFlow()
+
+    fun load(ctx: Context) {
+        _name.value = Prefs(ctx).reportName
+    }
+
+    fun set(ctx: Context, value: String) {
+        val clean = value.trim().take(40)
+        Prefs(ctx).reportName = clean
+        _name.value = clean
+    }
+}
+
+object WeightRepo {
+    private val _entries = MutableStateFlow<List<WeightEntry>>(emptyList())
+    val entries: StateFlow<List<WeightEntry>> = _entries.asStateFlow()
+
+    fun refresh(ctx: Context) {
+        _entries.value = ReadingDb.get(ctx).weights()
+    }
+
+    fun save(ctx: Context, e: WeightEntry) {
+        ReadingDb.get(ctx).saveWeight(e)
+        refresh(ctx)
+    }
+
+    fun delete(ctx: Context, id: Long) {
+        ReadingDb.get(ctx).deleteWeight(id)
+        refresh(ctx)
+    }
+
+    fun forMonth(ctx: Context, month: YearMonth): List<WeightEntry> =
+        ReadingDb.get(ctx).weights().filter { it.month == month }
+}
+
+/** Altura observable (para el IMC). */
+object HeightProfile {
+    private val _cm = MutableStateFlow(0)
+    val cm: StateFlow<Int> = _cm.asStateFlow()
+    fun load(ctx: Context) {
+        _cm.value = Prefs(ctx).heightCm
+    }
+    fun set(ctx: Context, value: Int) {
+        val v = if (value in 100..230) value else 0
+        Prefs(ctx).heightCm = v
+        _cm.value = v
     }
 }

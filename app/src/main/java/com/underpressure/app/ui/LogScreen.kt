@@ -1,5 +1,12 @@
 package com.underpressure.app.ui
 
+import com.underpressure.app.data.hhmm
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,21 +21,28 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.underpressure.app.data.Gamification
 import com.underpressure.app.data.MonthStats
 import com.underpressure.app.data.Prefs
 import com.underpressure.app.data.Reading
@@ -52,12 +66,35 @@ fun LogScreen(
     val monthReadings = remember(readings, month) { readings.filter { it.month == month } }
     val byDay = remember(monthReadings) { monthReadings.groupBy { it.date }.toSortedMap(compareByDescending<LocalDate> { it }) }
     val stats = remember(monthReadings) { MonthStats.of(monthReadings) }
+    val streak = remember(readings) { Gamification.currentStreak(readings) }
+    var info by remember { mutableStateOf<Reading?>(null) }
+    val userName by com.underpressure.app.data.UserProfile.name.collectAsStateWithLifecycle()
+    var editName by remember { mutableStateOf(false) }
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { ScreenHeader("Under Pressure", "Tu registro de presión arterial") }
+        item {
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (userName.isBlank()) greeting("") + "  ✏️ Toca para poner tu nombre" else greeting(userName),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                            .clickable { editName = true },
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Under Pressure", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+                        HSpace(8)
+                        BeatingHeart(26.dp)
+                    }
+                }
+                StreakChip(streak)
+            }
+        }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Slot.entries.forEach { s ->
@@ -67,12 +104,12 @@ fun LogScreen(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = onMeasure, modifier = Modifier.weight(1.4f).height(52.dp)) {
+                FunButton(onClick = onMeasure, modifier = Modifier.weight(1.4f).height(56.dp)) {
                     Icon(AppIcons.Camera, null, Modifier.size(20.dp))
                     HSpace(8)
                     Text("Medir con cámara")
                 }
-                OutlinedButton(onClick = onManual, modifier = Modifier.weight(1f).height(52.dp)) {
+                FunOutlinedButton(onClick = onManual, modifier = Modifier.weight(1f).height(56.dp)) {
                     Icon(Icons.Filled.Edit, null, Modifier.size(18.dp))
                     HSpace(6)
                     Text("A mano")
@@ -82,13 +119,20 @@ fun LogScreen(
         item { MonthSelector(month, onMonth) }
         if (monthReadings.isEmpty()) {
             item {
-                Text(
-                    if (month == YearMonth.now()) "Todavía no hay tomas este mes. Usa “Medir con cámara” cuando tengas el resultado en la pantalla del tensiómetro."
-                    else "No hay tomas en este mes.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 24.dp),
-                )
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    BeatingHeart(56.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                    Text(
+                        if (month == YearMonth.now()) "Todavía no hay tomas este mes.\nToca “Medir con cámara” cuando tengas el resultado en el tensiómetro."
+                        else "No hay tomas en este mes.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
             }
         } else {
             item { SummaryCard(stats) }
@@ -103,15 +147,22 @@ fun LogScreen(
                         dayTitle(day),
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 8.dp),
+                        modifier = Modifier.padding(top = 8.dp).animateItem(),
                     )
                 }
                 items(list.sortedByDescending { it.timestamp }, key = { it.id }) { r ->
-                    ReadingRow(r) { onEdit(r) }
+                    ReadingRow(r, Modifier.animateItem(), onInfo = { info = r }) { onEdit(r) }
                 }
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
+    }
+    info?.let { r -> CategoryInfoDialog(r.category, r.sys, r.dia) { info = null } }
+    if (editName) {
+        NameDialog(userName, welcome = false) { v ->
+            if (v != null) com.underpressure.app.data.UserProfile.set(ctx, v)
+            editName = false
+        }
     }
 }
 
@@ -130,29 +181,40 @@ private fun TodayTile(slot: Slot, items: List<Reading>, prefs: Prefs, modifier: 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(slot.icon, null, Modifier.size(18.dp))
                 HSpace(6)
-                Text(slot.label, style = MaterialTheme.typography.labelLarge)
+                Text(slot.label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                if (latest != null) Text(Gamification.heart(latest.category))
             }
-            if (latest != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${latest.sys}/${latest.dia}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                    HSpace(8)
-                    Dot(latest.category.color)
+            AnimatedContent(
+                targetState = latest,
+                transitionSpec = { (fadeIn(tween(300)) + scaleIn(initialScale = 0.7f)) togetherWith fadeOut(tween(150)) },
+                label = "tile",
+            ) { r ->
+                if (r != null) {
+                    Column {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            CountUpText(r.sys, MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                            Text("/", style = MaterialTheme.typography.headlineSmall)
+                            CountUpText(r.dia, MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            buildString {
+                                append(hhmm(r.dateTime))
+                                r.pulse?.let { append(" · ♥ $it") }
+                                if (items.size > 1) append(" · ${items.size} tomas")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                } else {
+                    Column {
+                        Text("Pendiente", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            if (alarm.enabled) "Alarma ${alarm.label}" else "Sin alarma",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
-                Text(
-                    buildString {
-                        append(hhmm(latest.dateTime))
-                        latest.pulse?.let { append(" · ♥ $it") }
-                        if (items.size > 1) append(" · ${items.size} tomas")
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            } else {
-                Text("Pendiente", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    if (alarm.enabled) "Alarma ${alarm.label}" else "Sin alarma",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
@@ -173,26 +235,37 @@ fun SummaryCard(stats: MonthStats) {
 fun Stat(label: String, value: String, sub: String, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        AnimatedContent(targetState = value, transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(120)) }, label = "stat") { v ->
+            Text(v, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        }
         if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-fun ReadingRow(r: Reading, onClick: () -> Unit) {
+fun ReadingRow(r: Reading, modifier: Modifier = Modifier, onInfo: (() -> Unit)? = null, onClick: () -> Unit) {
     val cat = r.category
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+    Card(onClick = onClick, modifier = modifier.fillMaxWidth()) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Dot(cat.color, 12)
-            HSpace(14)
+            Text(Gamification.heart(cat), style = MaterialTheme.typography.titleLarge)
+            HSpace(12)
             Column(Modifier.weight(1f)) {
                 Text("${r.sys}/${r.dia}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(
-                    if (r.note.isBlank()) cat.label else "${cat.label} · ${r.note}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Dot(cat.color, 8)
+                    HSpace(6)
+                    Text(
+                        if (r.note.isBlank()) cat.label else "${cat.label} · ${r.note}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (onInfo != null && cat != com.underpressure.app.data.BpCategory.NORMAL) {
+                IconButton(onClick = onInfo) {
+                    Icon(Icons.Filled.Info, "Qué significa", tint = cat.color)
+                }
             }
             Column(horizontalAlignment = Alignment.End) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

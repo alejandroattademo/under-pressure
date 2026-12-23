@@ -70,6 +70,31 @@ class DisplayParserTest {
         assertTrue(p.confident)
     }
 
+    @Test fun pulseSameSizeAsPressure() {
+        // Arriba SYS, al medio DIA, abajo pulso, todos del mismo tamaño.
+        val tokens = listOf(
+            t("126", 100f, 20f, 300f, 120f),
+            t("84", 160f, 140f, 300f, 240f),
+            t("91", 160f, 260f, 300f, 360f),
+        )
+        assertEquals(ParsedReading(126, 84, 91, true), DisplayParser.parse(tokens))
+    }
+
+    @Test fun pulseHigherThanDiastolicStaysPulse() {
+        val tokens = listOf(
+            t("118", 100f, 20f, 300f, 120f),
+            t("72", 160f, 140f, 300f, 240f),
+            t("104", 200f, 270f, 300f, 330f),
+        )
+        assertEquals(ParsedReading(118, 72, 104, true), DisplayParser.parse(tokens))
+    }
+
+    @Test fun combinePrefersAgreement() {
+        val seg = ParsedReading(131, 85, 70, false)
+        val ml = ParsedReading(131, 85, null, false)
+        assertEquals(ParsedReading(131, 85, 70, true), DisplayParser.combine(seg, ml))
+    }
+
     @Test fun emptyWhenNothingNumeric() {
         assertEquals(ParsedReading.EMPTY, DisplayParser.parse(listOf(t("OMRON", 0f, 0f, 100f, 30f))))
     }
@@ -87,11 +112,16 @@ class DisplayParserTest {
     }
 
     @Test fun categories() {
+        // Consenso Argentino de Hipertensión Arterial 2025
         assertEquals(BpCategory.NORMAL, BpCategory.of(118, 76))
-        assertEquals(BpCategory.ELEVATED, BpCategory.of(124, 78))
-        assertEquals(BpCategory.STAGE1, BpCategory.of(132, 78))
-        assertEquals(BpCategory.STAGE1, BpCategory.of(118, 84))
-        assertEquals(BpCategory.STAGE2, BpCategory.of(145, 85))
-        assertEquals(BpCategory.CRISIS, BpCategory.of(185, 100))
+        assertEquals(BpCategory.NORMAL, BpCategory.of(129, 79))
+        assertEquals(BpCategory.BORDERLINE, BpCategory.of(130, 78))
+        assertEquals(BpCategory.BORDERLINE, BpCategory.of(118, 84))
+        assertEquals(BpCategory.STAGE1, BpCategory.of(145, 85))
+        assertEquals(BpCategory.STAGE1, BpCategory.of(128, 92))
+        assertEquals(BpCategory.STAGE2, BpCategory.of(162, 95))
+        assertEquals(BpCategory.STAGE2, BpCategory.of(150, 101))
+        assertEquals(BpCategory.SEVERE, BpCategory.of(185, 100))
+        assertEquals(BpCategory.SEVERE, BpCategory.of(170, 112))
     }
 }

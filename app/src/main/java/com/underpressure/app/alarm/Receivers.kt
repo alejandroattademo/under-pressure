@@ -35,5 +35,6 @@ class AlarmReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         AlarmScheduler.scheduleAll(ctx)
+        MedScheduler.scheduleAll(ctx)
     }
 }

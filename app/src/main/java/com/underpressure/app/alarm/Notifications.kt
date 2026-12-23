@@ -18,12 +18,16 @@ import com.underpressure.app.R
 import com.underpressure.app.data.Prefs
 import com.underpressure.app.data.Repo
 import com.underpressure.app.data.Slot
-import com.underpressure.app.ui.monthTitle
+import com.underpressure.app.data.monthTitle
+import com.underpressure.app.data.Medication
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.YearMonth
 
 object Notifications {
     const val CH_ALARM = "alarmas_medicion"
     const val CH_REPORT = "informes_mensuales"
+    const val CH_MEDS = "recordatorios_remedios"
     private const val MONTHLY_ID = 20
 
     private fun alarmId(slot: Slot) = 10 + slot.ordinal
@@ -49,7 +53,13 @@ object Notifications {
         val report = NotificationChannel(CH_REPORT, "Informe mensual", NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "Aviso del día 1 para guardar el PDF del mes anterior."
         }
-        nm.createNotificationChannels(listOf(alarm, report))
+        val meds = NotificationChannel(CH_MEDS, "Recordatorios de remedios", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Te avisa a la hora de cada remedio para que marques la toma."
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 300, 200, 300)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        nm.createNotificationChannels(listOf(alarm, report, meds))
     }
 
     fun canPost(ctx: Context): Boolean =
@@ -59,16 +69,17 @@ object Notifications {
     fun canFullScreen(ctx: Context): Boolean =
         Build.VERSION.SDK_INT < 34 || ctx.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
 
-    fun measureIntent(ctx: Context, slot: Slot): Intent =
+    /** Abre la interfaz general (pestaña Registro), sin abrir la cámara. */
+    fun openAppIntent(ctx: Context, slot: Slot): Intent =
         Intent(ctx, MainActivity::class.java)
-            .setAction(MainActivity.ACTION_MEASURE)
+            .setAction(MainActivity.ACTION_ALARM_OPEN)
             .putExtra(AlarmScheduler.EXTRA_SLOT, slot.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
     fun showAlarm(ctx: Context, slot: Slot) {
         if (!canPost(ctx)) return
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        val open = PendingIntent.getActivity(ctx, 400 + slot.ordinal, measureIntent(ctx, slot), flags)
+        val open = PendingIntent.getActivity(ctx, 400 + slot.ordinal, openAppIntent(ctx, slot), flags)
         val fullScreen = PendingIntent.getActivity(
             ctx, 410 + slot.ordinal,
             Intent(ctx, AlarmActivity::class.java)
@@ -87,13 +98,13 @@ object Notifications {
         val builder = NotificationCompat.Builder(ctx, CH_ALARM)
             .setSmallIcon(R.drawable.ic_stat_heart)
             .setContentTitle("Hora de medir tu presión")
-            .setContentText("${slot.longLabel} · toca para abrir el lector")
+            .setContentText("${slot.longLabel} · toca para abrir Under Pressure")
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(open)
             .setAutoCancel(true)
-            .addAction(0, "Medir ahora", open)
+            .addAction(0, "Abrir la app", open)
             .addAction(0, "Posponer $minutes min", snooze)
         if (canFullScreen(ctx)) builder.setFullScreenIntent(fullScreen, true)
         val n = builder.build()
@@ -103,6 +114,44 @@ object Notifications {
 
     fun cancelAlarm(ctx: Context, slot: Slot) {
         ctx.getSystemService(NotificationManager::class.java).cancel(alarmId(slot))
+    }
+
+    private fun medNotifId(medId: Long, t: LocalTime): Int = (100_000L + medId * 1_440L + t.hour * 60L + t.minute).toInt()
+
+    fun showMed(ctx: Context, med: Medication, t: LocalTime, day: LocalDate, followUp: Boolean) {
+        if (!canPost(ctx)) return
+        val id = medNotifId(med.id, t)
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val taken = PendingIntent.getBroadcast(ctx, id, MedScheduler.intent(ctx, MedScheduler.ACTION_TAKEN, med.id, t, day), flags)
+        val snooze = PendingIntent.getBroadcast(ctx, id, MedScheduler.intent(ctx, MedScheduler.ACTION_SNOOZE, med.id, t, day), flags)
+        val open = PendingIntent.getActivity(
+            ctx, id,
+            Intent(ctx, MainActivity::class.java)
+                .setAction(MainActivity.ACTION_MEDS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            flags,
+        )
+        val text = buildString {
+            append(med.label).append(" · ").append(t.toString())
+            if (med.notes.isNotBlank()) append(" · ").append(med.notes)
+        }
+        val n = NotificationCompat.Builder(ctx, CH_MEDS)
+            .setSmallIcon(R.drawable.ic_stat_pill)
+            .setContentTitle(if (followUp) "¿Ya tomaste ${med.name}?" else "💊 Hora de ${med.name}")
+            .setContentText(text)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .addAction(0, "Ya la tomé", taken)
+            .addAction(0, "En ${MedScheduler.SNOOZE_MINUTES} min", snooze)
+            .build()
+        ctx.getSystemService(NotificationManager::class.java).notify(id, n)
+    }
+
+    fun cancelMed(ctx: Context, medId: Long, t: LocalTime) {
+        ctx.getSystemService(NotificationManager::class.java).cancel(medNotifId(medId, t))
     }
 
     fun showMonthly(ctx: Context) {

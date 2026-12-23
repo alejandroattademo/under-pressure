@@ -1,5 +1,6 @@
 package com.underpressure.app.ui
 
+import com.underpressure.app.data.monthTitle
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -41,29 +42,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.underpressure.app.data.BpCategory
+import com.underpressure.app.data.ES
 import com.underpressure.app.data.Slot
+import com.underpressure.app.data.capFirst
 import java.time.LocalDate
-import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
-val ES: Locale = Locale.forLanguageTag("es-AR")
-
-private fun String.cap() = replaceFirstChar { if (it.isLowerCase()) it.titlecase(ES) else it.toString() }
-
-fun monthTitle(m: YearMonth): String = m.format(DateTimeFormatter.ofPattern("LLLL yyyy", ES)).cap()
 fun dayTitle(d: LocalDate): String {
     val today = LocalDate.now()
-    val base = d.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", ES)).cap()
+    val base = d.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", ES)).capFirst()
     return when (d) {
         today -> "Hoy · $base"
         today.minusDays(1) -> "Ayer · $base"
         else -> base
     }
 }
-fun shortDate(d: LocalDate): String = d.format(DateTimeFormatter.ofPattern("d MMM yyyy", ES))
-fun hhmm(t: LocalDateTime): String = t.format(DateTimeFormatter.ofPattern("HH:mm"))
 
 val BpCategory.color: Color get() = Color(argb)
 val Slot.icon: ImageVector get() = if (this == Slot.MORNING) AppIcons.Sun else AppIcons.Moon
@@ -189,4 +183,48 @@ object AppIcons {
         )
     }
     val Flash: ImageVector by lazy { icon("Flash", "M7 2v11h3v9l7-12h-4l4-8z") }
+    val Scale: ImageVector by lazy {
+        icon(
+            "Scale",
+            "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM5 5v14h14V5H5z",
+            "M12 6.5a5.5 5.5 0 0 0-5.5 5.5h2.2a3.3 3.3 0 0 1 6.6 0h2.2A5.5 5.5 0 0 0 12 6.5z",
+            "M11.2 12.3l2.5-3.9 1 0.6-2.2 4.1z",
+            "M8 15.5h8V17H8z",
+        )
+    }
+    val Pill: ImageVector by lazy {
+        icon(
+            "Pill",
+            "M6 3h12v2H6zM17 6H7c-1.1 0-2 .9-2 2v11c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-1 9h-2.5v2.5h-3V15H8v-3h2.5V9.5h3V12H16v3z",
+        )
+    }
+}
+
+/** Explicación breve de una categoría de presión (y, si se pasa una toma, qué valor la define). */
+@Composable
+fun CategoryInfoDialog(cat: BpCategory, sys: Int? = null, dia: Int? = null, onDismiss: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                "${com.underpressure.app.data.Gamification.heart(cat)} ${cat.label}" +
+                    if (sys != null && dia != null) " · $sys/$dia" else "",
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    if (sys != null && dia != null) com.underpressure.app.data.BpExplain.full(sys, dia)
+                    else com.underpressure.app.data.BpExplain.summary(cat),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "Referencia: Consenso Argentino de Hipertensión Arterial 2025 (SAHA, SAC, FAC). Es orientativo y no reemplaza la consulta con tu médico.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Entendido") } },
+    )
 }

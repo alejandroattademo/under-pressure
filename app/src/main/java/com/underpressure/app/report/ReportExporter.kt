@@ -11,7 +11,7 @@ import com.underpressure.app.data.Prefs
 import com.underpressure.app.data.ReadingDb
 import com.underpressure.app.data.Repo
 import com.underpressure.app.data.Slot
-import com.underpressure.app.ui.monthTitle
+import com.underpressure.app.data.monthTitle
 import java.io.File
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -21,15 +21,40 @@ object ReportExporter {
     const val PDF = "application/pdf"
     const val CSV = "text/csv"
 
-    fun pdfName(month: YearMonth) = "UnderPressure_$month.pdf"
+    fun pdfName(month: YearMonth, name: String = ""): String {
+        val who = name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.joinToString("_")
+            .filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+        return if (who.isBlank()) "UnderPressure_$month.pdf" else "UnderPressure_${who}_$month.pdf"
+    }
 
     private fun dir(ctx: Context) = File(ctx.cacheDir, "reports").apply { mkdirs() }
 
     /** Genera el PDF del mes (llamar fuera del hilo principal). */
     fun buildPdf(ctx: Context, month: YearMonth): File {
-        val f = File(dir(ctx), pdfName(month))
-        PdfReport.write(f, month, Repo.forMonth(ctx, month), Prefs(ctx).reportName)
+        val f = File(dir(ctx), pdfName(month, Prefs(ctx).reportName))
+        val db = ReadingDb.get(ctx)
+        PdfReport.write(
+            file = f,
+            month = month,
+            readingsDesc = Repo.forMonth(ctx, month),
+            prev = Repo.forMonth(ctx, month.minusMonths(1)),
+            meds = db.meds(),
+            logs = db.doseLogs(month.atDay(1), month.atEndOfMonth()),
+            name = Prefs(ctx).reportName,
+            weights = db.weights().filter { it.month == month },
+            prevWeights = db.weights().filter { it.month == month.minusMonths(1) },
+            heightCm = Prefs(ctx).heightCm,
+        )
         return f
+    }
+
+    /** Comparte el resumen escrito como texto (WhatsApp, mail, notas…). */
+    fun shareText(activity: Activity, text: String) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        activity.startActivity(Intent.createChooser(send, "Compartir resumen"))
     }
 
     /** Exporta todo el historial a CSV. */
@@ -39,7 +64,7 @@ object ReportExporter {
         val fTime = DateTimeFormatter.ofPattern("HH:mm")
         fun q(s: String) = "\"" + s.replace("\"", "\"\"") + "\""
         f.bufferedWriter(Charsets.UTF_8).use { w ->
-            w.write("﻿")
+            w.write(0xFEFF)
             w.write("fecha,hora,momento,sistolica,diastolica,pulso,categoria,nota,origen\n")
             ReadingDb.get(ctx).all().sortedBy { it.timestamp }.forEach { r ->
                 val t = r.dateTime

@@ -2,11 +2,7 @@ package com.underpressure.app.ocr
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
-import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
@@ -39,10 +35,15 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** Recuadro de un valor detectado, en coordenadas de la pantalla. */
+data class ViewBox(val label: String, val rect: RectF)
+
 /**
- * Maneja la cámara y lee los números de la pantalla del tensiómetro.
+ * Maneja la cámara y lee los números de la pantalla del tensiómetro con dos lectores a la vez:
+ * uno propio para dígitos de 7 segmentos y el reconocedor de texto de ML Kit.
  * Las imágenes solo viven en memoria mientras se analizan: nunca se guardan.
  */
 class ReaderController(private val appContext: Context) {
@@ -66,8 +67,10 @@ class ReaderController(private val appContext: Context) {
     @Volatile var frame = RectF()
 
     val live = MutableStateFlow<ParsedReading?>(null)
+    val boxes = MutableStateFlow<List<ViewBox>>(emptyList())
     val stable = MutableSharedFlow<ParsedReading>(extraBufferCapacity = 1)
     val torchOn = MutableStateFlow(false)
+    val zoom = MutableStateFlow(1f)
     val working = MutableStateFlow(false)
     val failed = MutableStateFlow(false)
 
@@ -115,7 +118,13 @@ class ReaderController(private val appContext: Context) {
                     imageCapture = null
                     p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
                 }
-                camera?.cameraInfo?.torchState?.observe(owner) { torchOn.value = it == TorchState.ON }
+                val cam = camera ?: return@addListener
+                cam.cameraInfo.torchState.observe(owner) { torchOn.value = it == TorchState.ON }
+                cam.cameraInfo.zoomState.observe(owner) { zoom.value = it.zoomRatio }
+                // Zoom 2× por defecto: se sostiene el teléfono a ~20 cm, a buena distancia para enfocar.
+                val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 2f
+                cam.cameraControl.setZoomRatio(min(2f, maxZoom))
+                previewView.post { focusAt(previewView, previewView.width / 2f, frame.centerY().takeIf { it > 0f } ?: (previewView.height / 2f)) }
             } catch (e: Exception) {
                 failed.value = true
             }
@@ -133,6 +142,22 @@ class ReaderController(private val appContext: Context) {
         camera?.cameraControl?.enableTorch(!torchOn.value)
     }
 
+    fun zoomBy(factor: Float) {
+        val state = camera?.cameraInfo?.zoomState?.value ?: return
+        camera?.cameraControl?.setZoomRatio((state.zoomRatio * factor).coerceIn(state.minZoomRatio, state.maxZoomRatio))
+    }
+
+    /** Alterna entre 1×, 2× y 3×. */
+    fun cycleZoom() {
+        val state = camera?.cameraInfo?.zoomState?.value ?: return
+        val next = when {
+            state.zoomRatio < 1.5f -> 2f
+            state.zoomRatio < 2.5f -> 3f
+            else -> 1f
+        }
+        camera?.cameraControl?.setZoomRatio(next.coerceIn(state.minZoomRatio, state.maxZoomRatio))
+    }
+
     fun pause() {
         paused = true
     }
@@ -140,6 +165,7 @@ class ReaderController(private val appContext: Context) {
     fun resume() {
         recent.clear()
         live.value = null
+        boxes.value = emptyList()
         paused = false
     }
 
@@ -163,21 +189,76 @@ class ReaderController(private val appContext: Context) {
         val rotation = proxy.imageInfo.rotationDegrees
         val upW = if (rotation % 180 == 0) proxy.width else proxy.height
         val upH = if (rotation % 180 == 0) proxy.height else proxy.width
-        val frameInImage = frameIn(upW.toFloat(), upH.toFloat(), 0.10f)
+        val frameInImage = frameIn(upW.toFloat(), upH.toFloat(), 0.06f)
+
+        // 1) Lector propio de 7 segmentos, sobre el canal de brillo recortado al marco.
+        val seg = try {
+            val (gray, left, top, step) = grayCrop(proxy, frameInImage, upW, upH)
+            val r = SevenSegmentReader.readReading(gray)
+            r.withBoxes(
+                r.boxes.map { b ->
+                    LabeledBox(
+                        b.label,
+                        OcrToken(b.box.text, left + b.box.left * step, top + b.box.top * step, left + b.box.right * step, top + b.box.bottom * step),
+                    )
+                },
+            )
+        } catch (e: Exception) {
+            ParsedReading.EMPTY
+        }
+
+        // 2) ML Kit sobre la imagen completa, quedándose con lo que cae dentro del marco.
         recognizer.process(InputImage.fromMediaImage(media, rotation))
             .addOnSuccessListener { text ->
-                val tokens = text.tokens()
-                val inside = tokens.filter { frameInImage.contains(it.cx, it.cy) }
-                var parsed = DisplayParser.parse(inside)
-                if (!parsed.hasPressure) parsed = DisplayParser.parse(tokens).copy(confident = false)
-                onLive(parsed)
+                val tokens = text.tokens().filter { frameInImage.contains(it.cx, it.cy) }
+                val ml = DisplayParser.parse(tokens)
+                onLive(DisplayParser.combine(seg, ml), upW.toFloat(), upH.toFloat())
             }
+            .addOnFailureListener { onLive(seg, upW.toFloat(), upH.toFloat()) }
             .addOnCompleteListener { proxy.close() }
     }
 
-    private fun onLive(p: ParsedReading) {
+    private data class Crop(val gray: GrayImage, val left: Float, val top: Float, val step: Float)
+
+    /** Recorta el marco del plano Y (brillo), lo endereza y lo reduce a ~320 px de ancho. */
+    private fun grayCrop(proxy: ImageProxy, f: RectF, upW: Int, upH: Int): Crop {
+        val plane = proxy.planes[0]
+        val buf = plane.buffer
+        val rs = plane.rowStride
+        val ps = plane.pixelStride
+        val bw = proxy.width
+        val bh = proxy.height
+        val rot = proxy.imageInfo.rotationDegrees
+        val l = f.left.toInt().coerceIn(0, upW - 2)
+        val t = f.top.toInt().coerceIn(0, upH - 2)
+        val r = f.right.toInt().coerceIn(l + 1, upW)
+        val b = f.bottom.toInt().coerceIn(t + 1, upH)
+        val step = max(1, (r - l) / 480)
+        val ow = (r - l) / step
+        val oh = (b - t) / step
+        val out = IntArray(ow * oh)
+        for (oy in 0 until oh) for (ox in 0 until ow) {
+            var sum = 0
+            for (dy in 0 until step) for (dx in 0 until step) {
+                val ux = l + ox * step + dx
+                val uy = t + oy * step + dy
+                val idx = when (rot) {
+                    90 -> (bh - 1 - ux) * rs + uy * ps
+                    180 -> (bh - 1 - uy) * rs + (bw - 1 - ux) * ps
+                    270 -> ux * rs + (bw - 1 - uy) * ps
+                    else -> uy * rs + ux * ps
+                }
+                sum += buf.get(idx).toInt() and 0xFF
+            }
+            out[oy * ow + ox] = sum / (step * step)
+        }
+        return Crop(GrayImage(ow, oh, out), l.toFloat(), t.toFloat(), step.toFloat())
+    }
+
+    private fun onLive(p: ParsedReading, imgW: Float, imgH: Float) {
         if (paused) return
         live.value = if (p.sys != null || p.dia != null) p else null
+        boxes.value = p.boxes.map { ViewBox(it.label, imageToView(it.box, imgW, imgH)) }
         if (!p.confident || !p.hasPressure) return
         recent.addLast(p)
         while (recent.size > 5) recent.removeFirst()
@@ -229,23 +310,20 @@ class ReaderController(private val appContext: Context) {
 
     private fun readStill(image: ImageProxy): ParsedReading? {
         val upright = rotate(image.toBitmap(), image.imageInfo.rotationDegrees)
-        val f = frameIn(upright.width.toFloat(), upright.height.toFloat(), 0.08f)
+        val f = frameIn(upright.width.toFloat(), upright.height.toFloat(), 0.06f)
         val l = f.left.roundToInt().coerceIn(0, upright.width - 1)
         val t = f.top.roundToInt().coerceIn(0, upright.height - 1)
         val r = f.right.roundToInt().coerceIn(l + 1, upright.width)
         val b = f.bottom.roundToInt().coerceIn(t + 1, upright.height)
-        val framed = downscale(Bitmap.createBitmap(upright, l, t, r - l, b - t), 1600)
-        val gray = stretchGray(framed)
-        val variants = listOf(framed, gray, soften(gray))
-        val results = variants.mapNotNull { recognize(it) }.toMutableList()
-        var best = DisplayParser.pickBest(results)
-        if (best?.hasPressure != true) {
-            recognize(downscale(upright, 1600))?.let {
-                results += it.copy(confident = false)
-                best = DisplayParser.pickBest(results)
-            }
-        }
-        return best
+        val framed = downscale(Bitmap.createBitmap(upright, l, t, r - l, b - t), 1400)
+        val gray = toGray(framed)
+
+        val seg = SevenSegmentReader.readReading(gray)
+        val segSmall = SevenSegmentReader.readReading(toGray(downscale(framed, 480)))
+        val mlResults = listOf(framed, grayBitmap(gray)).mapNotNull { recognize(it) }
+        val ml = DisplayParser.pickBest(mlResults) ?: ParsedReading.EMPTY
+        val bestSeg = DisplayParser.pickBest(listOf(seg, segSmall)) ?: ParsedReading.EMPTY
+        return DisplayParser.combine(bestSeg, ml)
     }
 
     private fun recognize(bmp: Bitmap): ParsedReading? = try {
@@ -254,6 +332,8 @@ class ReaderController(private val appContext: Context) {
     } catch (e: Exception) {
         null
     }
+
+    // ---------- Geometría ----------
 
     /** Lleva el marco guía (coordenadas de pantalla) a coordenadas de la imagen, como hace FILL_CENTER. */
     private fun frameIn(imgW: Float, imgH: Float, expand: Float): RectF {
@@ -269,6 +349,16 @@ class ReaderController(private val appContext: Context) {
         return out
     }
 
+    /** Inversa de [frameIn]: de la imagen a la pantalla. */
+    private fun imageToView(b: OcrToken, imgW: Float, imgH: Float): RectF {
+        val vw = viewWidth
+        val vh = viewHeight
+        val scale = max(vw / imgW, vh / imgH)
+        val offX = (imgW - vw / scale) / 2f
+        val offY = (imgH - vh / scale) / 2f
+        return RectF((b.left - offX) * scale, (b.top - offY) * scale, (b.right - offX) * scale, (b.bottom - offY) * scale)
+    }
+
     private fun Text.tokens(): List<OcrToken> =
         textBlocks.flatMap { block ->
             block.lines.flatMap { line ->
@@ -279,6 +369,8 @@ class ReaderController(private val appContext: Context) {
                 }
             }
         }
+
+    // ---------- Utilidades de imagen ----------
 
     private fun rotate(src: Bitmap, degrees: Int): Bitmap {
         if (degrees % 360 == 0) return src
@@ -293,21 +385,23 @@ class ReaderController(private val appContext: Context) {
         return Bitmap.createScaledBitmap(src, (src.width * k).roundToInt(), (src.height * k).roundToInt(), true)
     }
 
-    /** Escala de grises con contraste estirado (percentiles 2–98). */
-    private fun stretchGray(src: Bitmap): Bitmap {
+    private fun toGray(src: Bitmap): GrayImage {
         val w = src.width
         val h = src.height
         val px = IntArray(w * h)
         src.getPixels(px, 0, w, 0, 0, w, h)
-        val hist = IntArray(256)
-        val lum = IntArray(px.size)
         for (i in px.indices) {
             val c = px[i]
-            val y = ((c shr 16 and 0xFF) * 299 + (c shr 8 and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
-            lum[i] = y
-            hist[y]++
+            px[i] = ((c shr 16 and 0xFF) * 299 + (c shr 8 and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
         }
-        val total = px.size
+        return GrayImage(w, h, px)
+    }
+
+    /** Versión en grises con contraste estirado, para darle a ML Kit una segunda oportunidad. */
+    private fun grayBitmap(g: GrayImage): Bitmap {
+        val hist = IntArray(256)
+        for (v in g.px) hist[v]++
+        val total = g.px.size
         var acc = 0
         var lo = 0
         while (lo < 255 && acc + hist[lo] < total * 0.02) { acc += hist[lo]; lo++ }
@@ -316,29 +410,10 @@ class ReaderController(private val appContext: Context) {
         while (hi > 0 && acc + hist[hi] < total * 0.02) { acc += hist[hi]; hi-- }
         if (hi <= lo) { lo = 0; hi = 255 }
         val range = (hi - lo).toFloat()
-        for (i in px.indices) {
-            val v = (((lum[i] - lo) / range) * 255f).roundToInt().coerceIn(0, 255)
-            px[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+        val out = IntArray(total) { i ->
+            val v = (((g.px[i] - lo) / range) * 255f).roundToInt().coerceIn(0, 255)
+            (0xFF shl 24) or (v shl 16) or (v shl 8) or v
         }
-        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
-    }
-
-    /** Desenfoque suave que une los segmentos separados de los dígitos LCD. */
-    private fun soften(src: Bitmap): Bitmap {
-        val small = Bitmap.createScaledBitmap(src, max(1, src.width / 3), max(1, src.height / 3), true)
-        val back = Bitmap.createScaledBitmap(small, src.width, src.height, true)
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        val contrast = 1.4f
-        val shift = (-0.5f * contrast + 0.5f) * 255f
-        val cm = ColorMatrix(
-            floatArrayOf(
-                contrast, 0f, 0f, 0f, shift,
-                0f, contrast, 0f, 0f, shift,
-                0f, 0f, contrast, 0f, shift,
-                0f, 0f, 0f, 1f, 0f,
-            ),
-        )
-        Canvas(out).drawBitmap(back, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(cm) })
-        return out
+        return Bitmap.createBitmap(out, g.width, g.height, Bitmap.Config.ARGB_8888)
     }
 }

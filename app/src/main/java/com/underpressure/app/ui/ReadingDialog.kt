@@ -2,6 +2,8 @@
 
 package com.underpressure.app.ui
 
+import com.underpressure.app.data.shortDate
+import com.underpressure.app.data.hhmm
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -162,6 +164,11 @@ fun ReadingDialog(
                 )
                 if (error == null && sysV != null && diaV != null) {
                     CategoryBadge(BpCategory.of(sysV, diaV))
+                    Text(
+                        com.underpressure.app.data.BpExplain.full(sysV, diaV),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 } else if (error != null && sys.isNotEmpty() && dia.isNotEmpty()) {
                     Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
