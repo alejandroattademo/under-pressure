@@ -1,52 +1,54 @@
 # Under Pressure
 
-App Android para registrar la presión arterial en casa, con alarmas, lectura del tensiómetro con la cámara e informes mensuales en PDF.
+**English** · [Español](README.es.md)
 
-Está pensada para llevar un registro ordenado de las mediciones de un tensiómetro Omron HEM-7120.
+Android app for logging blood pressure at home, with reminders, camera reading of the monitor and monthly PDF reports.
 
-## Funciones
+It is designed to keep an organized record of readings from an Omron HEM-7120 blood pressure monitor. The app interface is in Spanish.
 
-- **Mediciones:** carga manual o lectura de la pantalla con la cámara. La foto no se guarda.
-- **Alarmas:** recordatorios configurables de mañana y noche.
-- **Remedios:** horarios, avisos y registro de cada toma.
-- **Peso:** evolución, estadísticas e IMC.
-- **Informes:** resumen mensual con gráficos en PDF y exportación en CSV.
+## Features
 
-Las categorías de presión siguen el Consenso Argentino de Hipertensión Arterial 2025.
+- **Readings:** manual entry, or camera reading of the monitor's display. The photo is not saved.
+- **Alarms:** configurable morning and evening reminders.
+- **Medication:** schedules, notifications and a log of each dose.
+- **Weight:** trends, statistics and BMI.
+- **Reports:** monthly summary with charts in PDF, plus CSV export.
 
-## Tecnologías
+Blood pressure categories follow the 2025 Argentine Consensus on Arterial Hypertension.
 
-Kotlin, Jetpack Compose, Material 3, CameraX, ML Kit (reconocimiento de texto en el teléfono), SQLite y JUnit.
+## Built with
 
-## Compilar
+Kotlin, Jetpack Compose, Material 3, CameraX, ML Kit (on-device text recognition), SQLite and JUnit.
 
-Hace falta JDK 17, el SDK de Android 36 y Gradle 8.13 o posterior. El repositorio no incluye Gradle Wrapper.
+## Building
+
+You need JDK 17, the Android 36 SDK and Gradle 8.13 or later. The repository does not include the Gradle Wrapper.
 
 ```bash
 gradle testDebugUnitTest assembleDebug
 ```
 
-Para una APK de producción se necesita una llave propia en `keystore/`, que no se incluye.
+A release APK requires your own signing key in `keystore/`, which is not included.
 
-## Estructura
+## Structure
 
-| Carpeta | Contenido |
+| Folder | Contents |
 |---|---|
-| `alarm/` | Alarmas, avisos y recordatorios |
-| `data/` | Modelos, base de datos y cálculos |
-| `ocr/` | Lectura de la pantalla del tensiómetro |
-| `report/` | PDF y CSV |
-| `ui/` | Pantallas en Compose |
+| `alarm/` | Alarms, notifications and reminders |
+| `data/` | Models, database and calculations |
+| `ocr/` | Reading of the monitor's display |
+| `report/` | PDF and CSV |
+| `ui/` | Compose screens |
 
-Están en `app/src/main/java/com/underpressure/app/`.
+They are in `app/src/main/java/com/underpressure/app/`.
 
-## Limitaciones
+## Limitations
 
-- La lectura con la cámara está ajustada al Omron HEM-7120 y puede fallar con sombras o reflejos. Conviene revisar los valores antes de guardarlos.
-- No es un dispositivo médico ni reemplaza la consulta con un profesional.
+- Camera reading is tuned for the Omron HEM-7120 and can fail with shadows or glare. Check the values before saving them.
+- This is not a medical device and does not replace professional advice.
 
-## Cómo se hizo
+## How it was made
 
-La desarrollé con Claude, de Anthropic, que escribió el código. Yo definí el problema y las funciones, y pedí los cambios de cada versión.
+I developed it with Claude, by Anthropic, which wrote the code. I defined the problem and the features, and requested the changes in each version.
 
-El detalle está en [CHANGELOG.md](CHANGELOG.md).
+See [CHANGELOG.md](CHANGELOG.md) for details (in Spanish).
