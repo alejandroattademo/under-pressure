@@ -1,0 +1,20 @@
+# Compilación
+.gradle/
+.kotlin/
+build/
+local.properties
+
+# Llave de firma: nunca se sube
+keystore/
+*.jks
+*.keystore
+keystore.properties
+
+# Binarios: van en Releases
+*.apk
+*.aab
+
+# Editor y sistema
+.idea/
+*.iml
+.DS_Store
