@@ -2,7 +2,7 @@
 
 App Android para registrar la presión arterial en casa, con alarmas, lectura del tensiómetro con la cámara e informes mensuales en PDF.
 
-La hice para resolver una necesidad propia: llevar un registro ordenado de las mediciones de mi Omron HEM-7120 sin anotarlas en papel.
+Está pensada para llevar un registro ordenado de las mediciones de un tensiómetro Omron HEM-7120.
 
 ## Funciones
 
